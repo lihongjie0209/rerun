@@ -19,7 +19,7 @@ func appendSecurity(b *builder, c inspect.Container) {
 		b.flag("--device", deviceSpec(d))
 	}
 	b.repeat("--device-cgroup-rule", hc.DeviceCgroupRules)
-	appendGPUs(b, hc.DeviceRequests)
+	appendDeviceRequests(b, hc.DeviceRequests)
 
 	for _, k := range sortedKeys(hc.StorageOpt) {
 		b.kv("--storage-opt", k, hc.StorageOpt[k])
@@ -51,12 +51,14 @@ func deviceSpec(d inspect.DeviceMapping) string {
 	return s
 }
 
-func appendGPUs(b *builder, reqs []inspect.DeviceRequest) {
+func appendDeviceRequests(b *builder, reqs []inspect.DeviceRequest) {
 	for _, r := range reqs {
-		if !isGPURequest(r) {
-			continue
+		switch {
+		case isGPURequest(r):
+			b.flag("--gpus", gpuSpec(r))
+		case strings.EqualFold(r.Driver, "cdi"):
+			b.repeat("--device", r.DeviceIDs)
 		}
-		b.flag("--gpus", gpuSpec(r))
 	}
 }
 

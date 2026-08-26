@@ -89,7 +89,7 @@ func TestCommand_flagsFromHostConfig(t *testing.T) {
 			ShmSize:           128 << 20,
 			Memory:            512 << 20,
 			MemoryReservation: 256 << 20,
-			MemorySwap:        1 << 30,
+			MemorySwap:        2 << 30,
 			MemorySwappiness:  &sw,
 			NanoCPUs:          1_500_000_000,
 			CPUShares:         512,
@@ -118,8 +118,8 @@ func TestCommand_flagsFromHostConfig(t *testing.T) {
 			Env:          []string{"FOO=bar", "BAZ=a b"},
 			Labels:       map[string]string{"app": "svc", "tier": "be"},
 			ExposedPorts: map[string]struct{}{"80/tcp": {}, "443/tcp": {}},
-			Cmd:          []string{"server", "-c", "conf.yml"},
-			Entrypoint:   []string{"tini", "--", "/docker-entrypoint.sh"},
+			Cmd:          inspect.StringList{"server", "-c", "conf.yml"},
+			Entrypoint:   inspect.StringList{"tini", "--", "/docker-entrypoint.sh"},
 			StopSignal:   "SIGINT",
 			StopTimeout:  &timeout,
 			Healthcheck: &inspect.HealthConfig{
@@ -161,7 +161,6 @@ func TestCommand_flagsFromHostConfig(t *testing.T) {
 		"--pid host",
 		"--ipc host",
 		"--security-opt seccomp=unconfined",
-		"--expose 80/tcp",
 		"--expose 443/tcp",
 		"-l app=svc",
 		"-e FOO=bar",
@@ -183,7 +182,7 @@ func TestCommand_flagsFromHostConfig(t *testing.T) {
 		"--dns 8.8.8.8",
 		"--cpus 1.5",
 		"-m 512m",
-		"--memory-swap 1g",
+		"--memory-swap 2g",
 		"--shm-size 128m",
 		"--tmpfs '/tmp:rw,noexec'",
 		"--ulimit nofile=1024:2048",
@@ -208,6 +207,7 @@ func TestCommand_flagsFromHostConfig(t *testing.T) {
 	assertNotContains(t, got, "--network-alias svc")
 	assertNotContains(t, got, "--rm")
 	assertNotContains(t, got, "--log-driver")
+	assertNotContains(t, got, "--expose 80/tcp")
 }
 
 func TestCommand_containerNetworkSkipsIncompatible(t *testing.T) {
@@ -241,8 +241,8 @@ func TestCommand_emptyEntrypointClearsImageEntrypoint(t *testing.T) {
 	got := Command(inspect.Container{
 		Config: inspect.Config{
 			Image:      "nginx",
-			Entrypoint: []string{},
-			Cmd:        []string{"echo", "hi"},
+			Entrypoint: inspect.StringList{},
+			Cmd:        inspect.StringList{"echo", "hi"},
 		},
 	}, Options{})
 	assertContains(t, got, "--entrypoint ''")
@@ -409,6 +409,99 @@ func TestCommand_publishRandomHostPort(t *testing.T) {
 	assertContains(t, got, "-p 127.0.0.1::80/tcp")
 }
 
+func TestCommand_usesAllocatedHostPort(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		Config: inspect.Config{Image: "nginx"},
+		HostConfig: inspect.HostConfig{
+			PortBindings: map[string][]inspect.PortBinding{
+				"54321/tcp": {{HostIP: "", HostPort: ""}},
+			},
+		},
+		NetworkSettings: inspect.NetworkSettings{
+			Ports: map[string][]inspect.PortBinding{
+				"54321/tcp": {
+					{HostIP: "0.0.0.0", HostPort: "32783"},
+					{HostIP: "::", HostPort: "32783"},
+				},
+			},
+		},
+	}, Options{})
+	assertContains(t, got, "-p 32783:54321/tcp")
+	assertNotContains(t, got, "-p 54321/tcp")
+	assertNotContains(t, got, "[::]")
+}
+
+func TestCommand_anonymousVolumeSkipsDockerPath(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		Config: inspect.Config{Image: "postgres"},
+		Mounts: []inspect.Mount{
+			{
+				Type:        "volume",
+				Source:      "/var/lib/docker/volumes/abc123/_data",
+				Destination: "/var/lib/postgresql/data",
+				RW:          true,
+			},
+			{
+				Type:        "volume",
+				Name:        "pgdata",
+				Source:      "/var/lib/docker/volumes/pgdata/_data",
+				Destination: "/data",
+				RW:          true,
+			},
+		},
+	}, Options{})
+	assertNotContains(t, got, "/var/lib/docker/volumes/")
+	assertContains(t, got, "-v /var/lib/postgresql/data")
+	assertContains(t, got, "-v pgdata:/data")
+}
+
+func TestCommand_bindPropagation(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		Config: inspect.Config{Image: "nginx"},
+		Mounts: []inspect.Mount{
+			{Type: "bind", Source: "/srv", Destination: "/srv", RW: true, Propagation: "shared"},
+		},
+	}, Options{})
+	assertContains(t, got, "-v /srv:/srv:shared")
+}
+
+func TestCommand_platformAndAppArmorAndCDI(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		AppArmorProfile: "custom-profile",
+		Config:          inspect.Config{Image: "nginx"},
+		ImageManifestDescriptor: inspect.ImageManifestDescriptor{
+			Platform: inspect.ImagePlatform{OS: "linux", Architecture: "arm64", Variant: "v8"},
+		},
+		HostConfig: inspect.HostConfig{
+			PidMode: "private",
+			DeviceRequests: []inspect.DeviceRequest{
+				{Driver: "cdi", DeviceIDs: []string{"vendor.com/class=gpu0"}},
+			},
+		},
+	}, Options{})
+	assertContains(t, got, "--platform linux/arm64/v8")
+	assertContains(t, got, "--security-opt apparmor=custom-profile")
+	assertContains(t, got, "--device vendor.com/class=gpu0")
+	assertNotContains(t, got, "--pid")
+}
+
+func TestCommand_skipsDefaultMemorySwap(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		Config: inspect.Config{Image: "nginx"},
+		HostConfig: inspect.HostConfig{
+			Memory:     32 << 20,
+			MemorySwap: 64 << 20,
+		},
+	}, Options{})
+	assertContains(t, got, "-m 32m")
+	assertNotContains(t, got, "--memory-swap")
+}
+
 func TestCommand_skipsRuntimeMacAddress(t *testing.T) {
 	t.Parallel()
 	got := Command(inspect.Container{
@@ -548,7 +641,7 @@ func TestCommand_rekcodFixture(t *testing.T) {
 	assertContains(t, first, "--pid container:9ca8ac5c5b829c5c0a65a290b7c4eb74e9ba36f69344ee11392841fd41d5e3de")
 	assertContains(t, first, "--security-opt 'label=level:s0:c100,c200'")
 	assertNotContains(t, first, "--mac-address")
-	assertContains(t, first, "--expose 4700/tcp")
+	assertNotContains(t, first, "--expose 4700/tcp")
 	assertContains(t, first, "-e DB_USER=postgres")
 	assertContains(t, first, "-e 'no_proxy=*.local, 169.254/16'")
 	assertContains(t, first, `-e 'special_char_env_var2=abc('"'"')123'`)
@@ -570,6 +663,132 @@ func TestCommand_rekcodFixture(t *testing.T) {
 	assertContains(t, second, "-i")
 	assertContains(t, second, "hello-world")
 	assertContains(t, second, `'(a -a) && (b -b)'`)
+}
+
+func TestCommand_stripsImageDefaults(t *testing.T) {
+	t.Parallel()
+	c := inspect.Container{
+		Name: "/web",
+		Config: inspect.Config{
+			Image:      "nginx",
+			User:       "root",
+			WorkingDir: "/app",
+			Env:        []string{"PATH=/usr/bin", "FOO=bar"},
+			Labels:     map[string]string{"maintainer": "nginx", "app": "web"},
+			Cmd:        inspect.StringList{"nginx", "-g", "daemon off;"},
+			Entrypoint: inspect.StringList{"/docker-entrypoint.sh"},
+			ExposedPorts: map[string]struct{}{
+				"80/tcp": {},
+				"99/tcp": {},
+			},
+			Healthcheck: &inspect.HealthConfig{Test: []string{"CMD-SHELL", "true"}, Interval: 30_000_000_000},
+		},
+	}
+	img := &inspect.Image{Config: inspect.Config{
+		User:       "root",
+		WorkingDir: "/app",
+		Env:        []string{"PATH=/usr/bin"},
+		Labels:     map[string]string{"maintainer": "nginx"},
+		Cmd:        inspect.StringList{"nginx", "-g", "daemon off;"},
+		Entrypoint: inspect.StringList{"/docker-entrypoint.sh"},
+		ExposedPorts: map[string]struct{}{
+			"80/tcp": {},
+		},
+		Healthcheck: &inspect.HealthConfig{Test: []string{"CMD-SHELL", "true"}, Interval: 30_000_000_000},
+	}}
+	got := Command(c, Options{Image: img})
+	assertContains(t, got, "-e FOO=bar")
+	assertContains(t, got, "-l app=web")
+	assertContains(t, got, "--expose 99/tcp")
+	assertNotContains(t, got, "PATH=")
+	assertNotContains(t, got, "maintainer")
+	assertNotContains(t, got, "-u ")
+	assertNotContains(t, got, "-w ")
+	assertNotContains(t, got, "--entrypoint")
+	assertNotContains(t, got, "--health-cmd")
+	assertNotContains(t, got, "--expose 80/tcp")
+	assertNotContains(t, got, "daemon off")
+
+	kept := Command(c, Options{Image: img, KeepDefaults: true})
+	assertContains(t, kept, "PATH=")
+	assertContains(t, kept, "--entrypoint")
+}
+
+func TestCommand_hostGateway(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		Config: inspect.Config{Image: "nginx"},
+		HostConfig: inspect.HostConfig{
+			ExtraHosts: []string{"host.docker.internal:172.17.0.1", "foo:1.2.3.4"},
+		},
+		NetworkSettings: inspect.NetworkSettings{
+			Networks: map[string]*inspect.EndpointSettings{
+				"bridge": {Gateway: "172.17.0.1"},
+			},
+		},
+	}, Options{})
+	assertContains(t, got, "--add-host host.docker.internal:host-gateway")
+	assertContains(t, got, "--add-host foo:1.2.3.4")
+}
+
+func TestLines_extraNetworks(t *testing.T) {
+	t.Parallel()
+	lines := Lines(inspect.Container{
+		Name:       "/web",
+		Config:     inspect.Config{Image: "nginx"},
+		HostConfig: inspect.HostConfig{NetworkMode: "mynet"},
+		NetworkSettings: inspect.NetworkSettings{
+			Networks: map[string]*inspect.EndpointSettings{
+				"mynet": {Aliases: []string{"web"}},
+				"other": {
+					IPAMConfig: &inspect.EndpointIPAMConfig{IPv4Address: "172.19.0.8"},
+					Aliases:    []string{"web", "api"},
+				},
+			},
+		},
+	}, Options{})
+	if len(lines) != 2 {
+		t.Fatalf("lines=%v", lines)
+	}
+	assertContains(t, lines[0], "--network mynet")
+	assertContains(t, lines[1], "docker network connect")
+	assertContains(t, lines[1], "--ip 172.19.0.8")
+	assertContains(t, lines[1], "--alias api")
+	assertContains(t, lines[1], "other")
+	assertContains(t, lines[1], "web")
+	assertNotContains(t, lines[1], "--alias web")
+}
+
+func TestCommand_windowsCPUFlags(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		Config: inspect.Config{Image: "win"},
+		HostConfig: inspect.HostConfig{
+			CPUCount:           2,
+			CPUPercent:         50,
+			IOMaximumBandwidth: 1048576,
+			IOMaximumIOps:      100,
+		},
+	}, Options{})
+	assertContains(t, got, "--cpu-count 2")
+	assertContains(t, got, "--cpu-percent 50")
+	assertContains(t, got, "--io-maxbandwidth 1048576")
+	assertContains(t, got, "--io-maxiops 100")
+}
+
+func TestSplitVolumeSpec_windows(t *testing.T) {
+	t.Parallel()
+	src, dest, mode := splitVolumeSpec(`C:\data:D:\app:ro`)
+	if src != `C:\data` || dest != `D:\app` || mode != "ro" {
+		t.Fatalf("got src=%q dest=%q mode=%q", src, dest, mode)
+	}
+	src, dest, mode = splitVolumeSpec(`/host:/container:ro`)
+	if src != "/host" || dest != "/container" || mode != "ro" {
+		t.Fatalf("unix got src=%q dest=%q mode=%q", src, dest, mode)
+	}
+	if bindDestination(`C:\data:D:\app:ro`) != `D:\app` {
+		t.Fatalf("dest=%q", bindDestination(`C:\data:D:\app:ro`))
+	}
 }
 
 func TestCommands(t *testing.T) {

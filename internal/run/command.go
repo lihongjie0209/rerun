@@ -10,8 +10,10 @@ import (
 
 // Options controls docker run rendering.
 type Options struct {
-	Pretty   bool
-	OmitName bool
+	Pretty       bool
+	OmitName     bool
+	KeepDefaults bool
+	Image        *inspect.Image
 }
 
 type modes struct {
@@ -29,6 +31,15 @@ func (m modes) hostUTS() bool {
 
 // Command renders a docker run command from a container inspect object.
 func Command(c inspect.Container, opt Options) string {
+	return Lines(c, opt)[0]
+}
+
+// Lines renders the docker run command plus any extra docker network connect lines.
+func Lines(c inspect.Container, opt Options) []string {
+	if opt.Image != nil && !opt.KeepDefaults {
+		c = subtractImageDefaults(c, opt.Image)
+	}
+
 	b := &builder{}
 	b.word("docker")
 	b.word("run")
@@ -45,6 +56,7 @@ func Command(c inspect.Container, opt Options) string {
 
 	appendIO(b, c)
 	appendIdentity(b, c, m)
+	appendPlatform(b, c)
 	appendRuntime(b, c)
 	appendRestart(b, c)
 	appendNetwork(b, c, m)
@@ -57,14 +69,16 @@ func Command(c inspect.Container, opt Options) string {
 	appendHealth(b, c)
 	appendEntrypointImageCmd(b, c)
 
-	return b.String(opt.Pretty)
+	out := []string{b.String(opt.Pretty)}
+	out = append(out, extraNetworkConnects(c, opt)...)
+	return out
 }
 
-// Commands renders one docker run command per inspect object.
+// Commands renders docker run (and extra connect) lines for each inspect object.
 func Commands(cs []inspect.Container, opt Options) []string {
 	out := make([]string, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, Command(c, opt))
+		out = append(out, Lines(c, opt)...)
 	}
 	return out
 }
@@ -149,9 +163,46 @@ func appendRuntime(b *builder, c inspect.Container) {
 	if hc.IpcMode != "" && hc.IpcMode != "private" {
 		b.flag("--ipc", hc.IpcMode)
 	}
-	b.flag("--pid", hc.PidMode)
+	if hc.PidMode != "" && hc.PidMode != "private" {
+		b.flag("--pid", hc.PidMode)
+	}
 	b.flag("--uts", hc.UTSMode)
 	b.flag("--userns", hc.UsernsMode)
+	b.flag("--detach-keys", hc.DetachKeys)
+	b.flag("--cidfile", hc.ContainerIDFile)
+	if len(hc.ConsoleSize) == 2 && (hc.ConsoleSize[0] > 0 || hc.ConsoleSize[1] > 0) {
+		b.flag("--console-size", strconv.Itoa(hc.ConsoleSize[0])+","+strconv.Itoa(hc.ConsoleSize[1]))
+	}
+	appendAppArmor(b, c)
+}
+
+func appendPlatform(b *builder, c inspect.Container) {
+	p := c.ImageManifestDescriptor.Platform
+	if p.Architecture == "" {
+		return
+	}
+	osName := p.OS
+	if osName == "" {
+		osName = "linux"
+	}
+	plat := osName + "/" + p.Architecture
+	if p.Variant != "" {
+		plat += "/" + p.Variant
+	}
+	b.flag("--platform", plat)
+}
+
+func appendAppArmor(b *builder, c inspect.Container) {
+	profile := c.AppArmorProfile
+	if profile == "" || profile == "unconfined" || profile == "docker-default" {
+		return
+	}
+	for _, opt := range c.HostConfig.SecurityOpt {
+		if strings.HasPrefix(opt, "apparmor=") {
+			return
+		}
+	}
+	b.flag("--security-opt", "apparmor="+profile)
 }
 
 func restartActive(p inspect.RestartPolicy) bool {

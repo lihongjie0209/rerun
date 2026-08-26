@@ -8,6 +8,15 @@ import (
 
 // Parse decodes docker inspect JSON. Input may be an array or a single object.
 func Parse(data []byte) ([]Container, error) {
+	return parseList[Container](data)
+}
+
+// ParseImages decodes docker inspect JSON for images.
+func ParseImages(data []byte) ([]Image, error) {
+	return parseList[Image](data)
+}
+
+func parseList[T any](data []byte) ([]T, error) {
 	data = bytes.TrimSpace(data)
 	if len(data) == 0 {
 		return nil, fmt.Errorf("inspect: empty json")
@@ -15,17 +24,17 @@ func Parse(data []byte) ([]Container, error) {
 
 	switch data[0] {
 	case '[':
-		var cs []Container
-		if err := json.Unmarshal(data, &cs); err != nil {
+		var v []T
+		if err := json.Unmarshal(data, &v); err != nil {
 			return nil, fmt.Errorf("inspect: decode array: %w", err)
 		}
-		return cs, nil
+		return v, nil
 	case '{':
-		var c Container
-		if err := json.Unmarshal(data, &c); err != nil {
+		var v T
+		if err := json.Unmarshal(data, &v); err != nil {
 			return nil, fmt.Errorf("inspect: decode object: %w", err)
 		}
-		return []Container{c}, nil
+		return []T{v}, nil
 	default:
 		return nil, fmt.Errorf("inspect: json must be an object or array")
 	}

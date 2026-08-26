@@ -23,9 +23,10 @@ Usage:
   docker ps -aq | rerun
 
 Flags:
-  -pretty       print one option per line
-  -omit-name    omit --name
-  -version      print version
+  -pretty          print one option per line
+  -omit-name       omit --name
+  -keep-defaults   keep image ENV/LABEL/ENTRYPOINT/CMD/USER/WORKDIR/HEALTHCHECK
+  -version         print version
 `
 
 // Exit codes.
@@ -44,6 +45,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	pretty := fs.Bool("pretty", false, "print one option per line")
 	omitName := fs.Bool("omit-name", false, "omit --name")
+	keepDefaults := fs.Bool("keep-defaults", false, "keep image default env, labels, and command")
 	showVersion := fs.Bool("version", false, "print version")
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -57,7 +59,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return ExitOK
 	}
 
-	opt := run.Options{Pretty: *pretty, OmitName: *omitName}
+	opt := run.Options{Pretty: *pretty, OmitName: *omitName, KeepDefaults: *keepDefaults}
 	if stdin == nil {
 		stdin = bytes.NewReader(nil)
 	}
@@ -80,7 +82,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 func processStdin(ctx context.Context, data []byte, opt run.Options, stdout, stderr io.Writer) int {
 	if looksLikeJSON(data) {
-		return emitJSON(data, opt, stdout, stderr)
+		return emitJSON(ctx, data, opt, stdout, stderr)
 	}
 	fields := strings.Fields(string(data))
 	if len(fields) == 0 {
@@ -103,19 +105,21 @@ func processArgs(ctx context.Context, args []string, opt run.Options, stdout, st
 				return ExitError
 			}
 			containers = append(containers, cs...)
-		case fileExists(arg):
-			data, err := os.ReadFile(arg)
+		default:
+			isFile, data, err := readInspectFile(arg)
 			if err != nil {
 				fmt.Fprintf(stderr, "rerun: read %s: %v\n", arg, err)
 				return ExitError
 			}
-			cs, err := inspect.Parse(data)
-			if err != nil {
-				fmt.Fprintf(stderr, "rerun: %s: %v\n", arg, err)
-				return ExitError
+			if isFile {
+				cs, err := inspect.Parse(data)
+				if err != nil {
+					fmt.Fprintf(stderr, "rerun: %s: %v\n", arg, err)
+					return ExitError
+				}
+				containers = append(containers, cs...)
+				continue
 			}
-			containers = append(containers, cs...)
-		default:
 			ids = append(ids, arg)
 		}
 	}
@@ -126,7 +130,7 @@ func processArgs(ctx context.Context, args []string, opt run.Options, stdout, st
 		}
 		containers = append(containers, cs...)
 	}
-	return emit(containers, opt, stdout, stderr)
+	return emit(ctx, containers, opt, stdout, stderr)
 }
 
 func inspectFromDocker(ctx context.Context, ids []string) ([]inspect.Container, error) {
@@ -144,28 +148,117 @@ func inspectFromDocker(ctx context.Context, ids []string) ([]inspect.Container, 
 // dockerInspect is replaced in tests.
 var dockerInspect inspect.Inspector = inspect.DockerInspect
 
-func emitJSON(data []byte, opt run.Options, stdout, stderr io.Writer) int {
+func emitJSON(ctx context.Context, data []byte, opt run.Options, stdout, stderr io.Writer) int {
 	cs, err := inspect.Parse(data)
 	if err != nil {
 		fmt.Fprintf(stderr, "rerun: %v\n", err)
 		return ExitError
 	}
-	return emit(cs, opt, stdout, stderr)
+	return emit(ctx, cs, opt, stdout, stderr)
 }
 
-func emit(cs []inspect.Container, opt run.Options, stdout, stderr io.Writer) int {
+func emit(ctx context.Context, cs []inspect.Container, opt run.Options, stdout, stderr io.Writer) int {
 	if len(cs) == 0 {
 		fmt.Fprintln(stderr, "rerun: nothing to translate")
 		return ExitError
 	}
-	cmds := run.Commands(cs, opt)
-	for i, cmd := range cmds {
-		if i > 0 {
+	images := map[string]*inspect.Image{}
+	if !opt.KeepDefaults {
+		images = loadImages(ctx, cs)
+	}
+	first := true
+	for _, c := range cs {
+		o := opt
+		o.Image = lookupImage(images, c)
+		lines := run.Lines(c, o)
+		if !first {
 			fmt.Fprintln(stdout)
 		}
-		fmt.Fprintln(stdout, cmd)
+		first = false
+		for _, line := range lines {
+			fmt.Fprintln(stdout, line)
+		}
 	}
 	return ExitOK
+}
+
+func loadImages(ctx context.Context, cs []inspect.Container) map[string]*inspect.Image {
+	refs := uniqueImageRefs(cs)
+	if len(refs) == 0 {
+		return nil
+	}
+	fn := dockerInspect
+	if fn == nil {
+		fn = inspect.DockerInspect
+	}
+	data, err := fn(ctx, refs)
+	if err != nil {
+		return nil
+	}
+	imgs, err := inspect.ParseImages(data)
+	if err != nil {
+		return nil
+	}
+	return indexImages(imgs)
+}
+
+func uniqueImageRefs(cs []inspect.Container) []string {
+	seen := make(map[string]struct{})
+	var refs []string
+	for _, c := range cs {
+		for _, ref := range []string{c.Config.Image, c.Image} {
+			if ref == "" {
+				continue
+			}
+			if _, ok := seen[ref]; ok {
+				continue
+			}
+			seen[ref] = struct{}{}
+			refs = append(refs, ref)
+		}
+	}
+	return refs
+}
+
+func indexImages(imgs []inspect.Image) map[string]*inspect.Image {
+	out := make(map[string]*inspect.Image, len(imgs)*3)
+	for i := range imgs {
+		img := &imgs[i]
+		if img.ID != "" {
+			out[img.ID] = img
+			id := strings.TrimPrefix(img.ID, "sha256:")
+			out[id] = img
+			if len(id) > 12 {
+				out[id[:12]] = img
+			}
+		}
+		for _, tag := range img.RepoTags {
+			if tag != "" && tag != "<none>:<none>" {
+				out[tag] = img
+			}
+		}
+	}
+	return out
+}
+
+func lookupImage(images map[string]*inspect.Image, c inspect.Container) *inspect.Image {
+	if len(images) == 0 {
+		return nil
+	}
+	for _, ref := range []string{c.Config.Image, c.Image} {
+		if ref == "" {
+			continue
+		}
+		if img, ok := images[ref]; ok {
+			return img
+		}
+		if strings.HasPrefix(ref, "sha256:") {
+			if img, ok := images[strings.TrimPrefix(ref, "sha256:")]; ok {
+				return img
+			}
+		}
+	}
+	return nil
 }
 
 func looksLikeJSON(data []byte) bool {
@@ -173,12 +266,22 @@ func looksLikeJSON(data []byte) bool {
 	return len(data) > 0 && (data[0] == '{' || data[0] == '[')
 }
 
-func fileExists(path string) bool {
+func readInspectFile(path string) (bool, []byte, error) {
 	if path == "" {
-		return false
+		return false, nil, nil
 	}
 	st, err := os.Stat(path)
-	return err == nil && !st.IsDir()
+	if err != nil || st.IsDir() {
+		return false, nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return true, nil, err
+	}
+	if looksLikeJSON(data) || strings.HasSuffix(strings.ToLower(path), ".json") {
+		return true, data, nil
+	}
+	return false, nil, nil
 }
 
 func writeInspectErr(stdout, stderr io.Writer, err error) int {

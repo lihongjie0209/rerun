@@ -14,7 +14,7 @@ func appendNetwork(b *builder, c inspect.Container, m modes) {
 	}
 
 	if !m.containerNet() {
-		b.repeat("--add-host", hc.ExtraHosts)
+		b.repeat("--add-host", rewriteExtraHosts(hc.ExtraHosts, gatewayIPs(c)))
 		b.repeat("--dns", hc.DNS)
 		b.repeat("--dns-search", hc.DNSSearch)
 		b.repeat("--dns-option", hc.DNSOptions)
@@ -92,17 +92,66 @@ func appendPorts(b *builder, c inspect.Container, m modes) {
 		b.word("-P")
 	}
 
-	for _, containerPort := range sortedKeys(hc.PortBindings) {
-		for _, pb := range hc.PortBindings[containerPort] {
+	bindings := resolvePortBindings(hc.PortBindings, c.NetworkSettings.Ports)
+	for _, containerPort := range sortedKeys(bindings) {
+		for _, pb := range bindings[containerPort] {
 			b.flag("-p", publishSpec(pb, containerPort))
 		}
 	}
 
+	published := make(map[string]struct{}, len(bindings))
+	for p := range bindings {
+		published[p] = struct{}{}
+	}
 	for _, p := range sortedKeys(c.Config.ExposedPorts) {
+		if _, ok := published[p]; ok {
+			continue
+		}
 		b.flag("--expose", p)
 	}
 
 	b.repeat("--link", normalizeLinks(hc.Links))
+}
+
+func resolvePortBindings(configured, allocated map[string][]inspect.PortBinding) map[string][]inspect.PortBinding {
+	if len(configured) == 0 {
+		return configured
+	}
+	out := make(map[string][]inspect.PortBinding, len(configured))
+	for port, pbs := range configured {
+		used := 0
+		filled := make([]inspect.PortBinding, 0, len(pbs))
+		for _, pb := range pbs {
+			if pb.HostPort != "" && pb.HostPort != "0" {
+				filled = append(filled, pb)
+				continue
+			}
+			hostPort, next := allocatedHostPort(allocated[port], used)
+			used = next
+			np := pb
+			if hostPort != "" {
+				np.HostPort = hostPort
+			}
+			filled = append(filled, np)
+		}
+		out[port] = filled
+	}
+	return out
+}
+
+func allocatedHostPort(alloc []inspect.PortBinding, start int) (string, int) {
+	for i := start; i < len(alloc); i++ {
+		if alloc[i].HostPort == "" || alloc[i].HostIP == "::" {
+			continue
+		}
+		return alloc[i].HostPort, i + 1
+	}
+	for i := start; i < len(alloc); i++ {
+		if alloc[i].HostPort != "" {
+			return alloc[i].HostPort, i + 1
+		}
+	}
+	return "", start
 }
 
 func publishSpec(pb inspect.PortBinding, containerPort string) string {
@@ -150,4 +199,40 @@ func baseName(s string) string {
 		return s[i+1:]
 	}
 	return s
+}
+
+func gatewayIPs(c inspect.Container) map[string]struct{} {
+	out := make(map[string]struct{})
+	for _, ep := range c.NetworkSettings.Networks {
+		if ep == nil {
+			continue
+		}
+		if ep.Gateway != "" {
+			out[ep.Gateway] = struct{}{}
+		}
+		if ep.IPv6Gateway != "" {
+			out[ep.IPv6Gateway] = struct{}{}
+		}
+	}
+	return out
+}
+
+func rewriteExtraHosts(hosts []string, gateways map[string]struct{}) []string {
+	if len(hosts) == 0 {
+		return hosts
+	}
+	out := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		name, ip, ok := strings.Cut(h, ":")
+		if !ok || ip == "" {
+			out = append(out, h)
+			continue
+		}
+		if _, match := gateways[ip]; match {
+			out = append(out, name+":host-gateway")
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
 }

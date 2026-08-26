@@ -15,7 +15,7 @@ func appendResources(b *builder, c inspect.Container) {
 	if hc.MemoryReservation > 0 {
 		b.flag("--memory-reservation", formatBytes(hc.MemoryReservation))
 	}
-	if hc.MemorySwap != 0 {
+	if hc.MemorySwap != 0 && !(hc.Memory > 0 && hc.MemorySwap == 2*hc.Memory) {
 		b.flag("--memory-swap", formatBytes(hc.MemorySwap))
 	}
 	if hc.MemorySwappiness != nil && *hc.MemorySwappiness >= 0 {
@@ -66,13 +66,25 @@ func appendResources(b *builder, c inspect.Container) {
 	for _, k := range sortedKeys(hc.Sysctls) {
 		b.kv("--sysctl", k, hc.Sysctls[k])
 	}
+	if hc.CPUCount > 0 {
+		b.flag("--cpu-count", strconv.FormatInt(hc.CPUCount, 10))
+	}
+	if hc.CPUPercent > 0 {
+		b.flag("--cpu-percent", strconv.FormatInt(hc.CPUPercent, 10))
+	}
+	if hc.IOMaximumBandwidth > 0 {
+		b.flag("--io-maxbandwidth", strconv.FormatUint(hc.IOMaximumBandwidth, 10))
+	}
+	if hc.IOMaximumIOps > 0 {
+		b.flag("--io-maxiops", strconv.FormatUint(hc.IOMaximumIOps, 10))
+	}
 }
 
 func appendThrottle(b *builder, flag string, devices []inspect.ThrottleDevice) {
 	for _, d := range devices {
 		rate := strconv.FormatUint(d.Rate, 10)
 		if strings.HasSuffix(flag, "bps") {
-			rate = formatBytes(int64(d.Rate))
+			rate = strconv.FormatUint(d.Rate, 10)
 		}
 		b.flag(flag, d.Path+":"+rate)
 	}

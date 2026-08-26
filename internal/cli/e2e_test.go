@@ -108,7 +108,6 @@ func TestE2E_dockerInspectToRun(t *testing.T) {
 		"-v " + hostDir + ":/data:ro",
 		"--tmpfs",
 		"-m 32m",
-		"--memory-swap 64m",
 		"--cpus 0.5",
 		"--cpu-shares 256",
 		"--add-host foo.example:1.2.3.4",

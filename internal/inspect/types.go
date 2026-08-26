@@ -2,14 +2,16 @@ package inspect
 
 // Container is a docker inspect object (containers only).
 type Container struct {
-	ID              string          `json:"Id"`
-	Name            string          `json:"Name"`
-	Image           string          `json:"Image"`
-	HostConfig      HostConfig      `json:"HostConfig"`
-	Config          Config          `json:"Config"`
-	NetworkSettings NetworkSettings `json:"NetworkSettings"`
-	Mounts          []Mount         `json:"Mounts"`
-	Platform        string          `json:"Platform"`
+	ID                      string                  `json:"Id"`
+	Name                    string                  `json:"Name"`
+	Image                   string                  `json:"Image"`
+	AppArmorProfile         string                  `json:"AppArmorProfile"`
+	HostConfig              HostConfig              `json:"HostConfig"`
+	Config                  Config                  `json:"Config"`
+	NetworkSettings         NetworkSettings         `json:"NetworkSettings"`
+	Mounts                  []Mount                 `json:"Mounts"`
+	Platform                string                  `json:"Platform"`
+	ImageManifestDescriptor ImageManifestDescriptor `json:"ImageManifestDescriptor"`
 }
 
 // HostConfig holds host-dependent container configuration.
@@ -75,6 +77,20 @@ type HostConfig struct {
 	Annotations          map[string]string        `json:"Annotations"`
 	MaskedPaths          []string                 `json:"MaskedPaths"`
 	ReadonlyPaths        []string                 `json:"ReadonlyPaths"`
+	DetachKeys           string                   `json:"DetachKeys"`
+	ContainerIDFile      string                   `json:"ContainerIDFile"`
+	ConsoleSize          []int                    `json:"ConsoleSize"`
+	CPUCount             int64                    `json:"CpuCount"`
+	CPUPercent           int64                    `json:"CpuPercent"`
+	IOMaximumBandwidth   uint64                   `json:"IOMaximumBandwidth"`
+	IOMaximumIOps        uint64                   `json:"IOMaximumIOps"`
+}
+
+// Image is a docker inspect object for an image.
+type Image struct {
+	ID       string   `json:"Id"`
+	RepoTags []string `json:"RepoTags"`
+	Config   Config   `json:"Config"`
 }
 
 // Config holds portable container configuration.
@@ -89,10 +105,10 @@ type Config struct {
 	Tty          bool                `json:"Tty"`
 	OpenStdin    bool                `json:"OpenStdin"`
 	Env          []string            `json:"Env"`
-	Cmd          []string            `json:"Cmd"`
+	Cmd          StringList          `json:"Cmd"`
 	Image        string              `json:"Image"`
 	WorkingDir   string              `json:"WorkingDir"`
-	Entrypoint   []string            `json:"Entrypoint"`
+	Entrypoint   StringList          `json:"Entrypoint"`
 	Labels       map[string]string   `json:"Labels"`
 	StopSignal   string              `json:"StopSignal"`
 	StopTimeout  *int                `json:"StopTimeout"`
@@ -114,15 +130,30 @@ type HealthConfig struct {
 type NetworkSettings struct {
 	Networks   map[string]*EndpointSettings `json:"Networks"`
 	MacAddress string                       `json:"MacAddress"`
+	Ports      map[string][]PortBinding     `json:"Ports"`
+}
+
+// ImageManifestDescriptor carries the image platform from inspect.
+type ImageManifestDescriptor struct {
+	Platform ImagePlatform `json:"platform"`
+}
+
+// ImagePlatform is an OCI platform.
+type ImagePlatform struct {
+	Architecture string `json:"architecture"`
+	OS           string `json:"os"`
+	Variant      string `json:"variant"`
 }
 
 // EndpointSettings is one network attachment.
 type EndpointSettings struct {
-	IPAMConfig *EndpointIPAMConfig `json:"IPAMConfig"`
-	Aliases    []string            `json:"Aliases"`
-	IPAddress  string              `json:"IPAddress"`
-	MacAddress string              `json:"MacAddress"`
-	NetworkID  string              `json:"NetworkID"`
+	IPAMConfig  *EndpointIPAMConfig `json:"IPAMConfig"`
+	Aliases     []string            `json:"Aliases"`
+	IPAddress   string              `json:"IPAddress"`
+	MacAddress  string              `json:"MacAddress"`
+	NetworkID   string              `json:"NetworkID"`
+	Gateway     string              `json:"Gateway"`
+	IPv6Gateway string              `json:"IPv6Gateway"`
 }
 
 // EndpointIPAMConfig is a static IP assignment.

@@ -52,28 +52,60 @@ func boundDestinations(binds []string) map[string]bool {
 }
 
 func bindDestination(bind string) string {
-	// [host:]container[:opts] — container path is the field that starts with /
-	// after the first colon when host is present.
-	parts := strings.Split(bind, ":")
-	switch len(parts) {
+	_, dest, _ := splitVolumeSpec(bind)
+	return dest
+}
+
+func splitVolumeSpec(spec string) (src, dest, mode string) {
+	fields := splitVolumeFields(spec)
+	switch len(fields) {
+	case 0:
+		return "", "", ""
 	case 1:
-		return parts[0]
+		return "", fields[0], ""
 	case 2:
-		if strings.HasPrefix(parts[1], "/") {
-			return parts[1]
-		}
-		return parts[0]
+		return fields[0], fields[1], ""
 	default:
-		// host:container:opts or Windows host paths. Prefer the last path-like field
-		// that is not an option list.
-		for i := len(parts) - 1; i >= 0; i-- {
-			p := parts[i]
-			if strings.HasPrefix(p, "/") {
-				return p
-			}
-		}
-		return ""
+		return fields[0], fields[1], strings.Join(fields[2:], ":")
 	}
+}
+
+func splitVolumeFields(spec string) []string {
+	var fields []string
+	start := 0
+	i := 0
+	for i < len(spec) {
+		if i == start && windowsDriveAt(spec, i) {
+			i += 2
+			continue
+		}
+		if spec[i] == ':' {
+			fields = append(fields, spec[start:i])
+			i++
+			start = i
+			continue
+		}
+		i++
+	}
+	fields = append(fields, spec[start:])
+	return fields
+}
+
+func windowsDriveAt(s string, i int) bool {
+	if i+1 >= len(s) {
+		return false
+	}
+	c := s[i]
+	if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+		return false
+	}
+	if s[i+1] != ':' {
+		return false
+	}
+	if i+2 >= len(s) {
+		return true
+	}
+	return s[i+2] == '\\' || s[i+2] == '/'
 }
 
 func inheritedMount(m inspect.Mount) bool {
@@ -92,24 +124,18 @@ func volumeSpec(m inspect.Mount) string {
 		return joinVolume(m.Source, m.Destination, volumeMode(m))
 	case "volume":
 		src := m.Name
-		if src == "" {
-			src = m.Source
-		}
-		if src == "" {
-			return m.Destination
+		if src == "" || dockerVolumePath(src) || dockerVolumePath(m.Source) && m.Name == "" {
+			return joinVolume("", m.Destination, volumeMode(m))
 		}
 		return joinVolume(src, m.Destination, volumeMode(m))
 	}
 
 	// Older inspect output omits Type.
-	if m.Name != "" {
+	if m.Name != "" && !dockerVolumePath(m.Name) {
 		return joinVolume(m.Name, m.Destination, volumeMode(m))
 	}
-	if m.Source == "" {
+	if m.Source == "" || dockerVolumePath(m.Source) {
 		return m.Destination
-	}
-	if strings.Contains(m.Source, "/docker/volumes/") {
-		return ""
 	}
 	if strings.HasPrefix(m.Source, "/") {
 		return joinVolume(m.Source, m.Destination, volumeMode(m))
@@ -117,14 +143,22 @@ func volumeSpec(m inspect.Mount) string {
 	return ""
 }
 
+func dockerVolumePath(src string) bool {
+	return strings.Contains(src, "/docker/volumes/")
+}
+
 func volumeMode(m inspect.Mount) string {
+	parts := make([]string, 0, 3)
 	if m.Mode != "" {
-		return m.Mode
+		parts = append(parts, m.Mode)
+	} else if !m.RW {
+		parts = append(parts, "ro")
 	}
-	if !m.RW {
-		return "ro"
+	prop := strings.ToLower(m.Propagation)
+	if prop != "" && prop != "rprivate" && prop != "private" && !strings.Contains(strings.ToLower(m.Mode), prop) {
+		parts = append(parts, m.Propagation)
 	}
-	return ""
+	return strings.Join(parts, ",")
 }
 
 func joinVolume(src, dest, mode string) string {
