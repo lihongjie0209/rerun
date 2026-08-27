@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1 - 2026-08-27
+
+### Fixed
+
+- Calling the reusable CLI entrypoint with an empty argument slice no longer panics.
+
+### Changed
+
+- Image-default detection now inspects each container's immutable image ID instead of querying both the image name and ID.
+- Removed a redundant branch from block-device throttle rendering.
+
 ## 0.2.0 - 2026-08-26
 
 ### Added

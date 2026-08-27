@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lihongjie0209/rerun/internal/inspect"
 )
 
 func TestRun_fileArg(t *testing.T) {
@@ -138,6 +140,33 @@ func TestRun_noArgsEmptyStdin(t *testing.T) {
 	code := Run(context.Background(), []string{"rerun"}, bytes.NewReader(nil), &stdout, &stderr, "dev")
 	if code != ExitUsage {
 		t.Fatalf("code=%d", code)
+	}
+}
+
+func TestRun_emptyArgsDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), nil, bytes.NewReader(nil), &stdout, &stderr, "dev")
+	if code != ExitUsage {
+		t.Fatalf("code=%d", code)
+	}
+	if !strings.Contains(stderr.String(), "Usage:") {
+		t.Fatalf("stderr=%s", stderr.String())
+	}
+}
+
+func TestUniqueImageRefs(t *testing.T) {
+	t.Parallel()
+	cs := []inspect.Container{
+		{Image: "sha256:one", Config: inspect.Config{Image: "repo/app:latest"}},
+		{Image: "sha256:one", Config: inspect.Config{Image: "repo/app:latest"}},
+		{Image: "sha256:two"},
+		{},
+	}
+	want := []string{"sha256:one", "sha256:two"}
+	got := uniqueImageRefs(cs)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("uniqueImageRefs()=%v, want %v", got, want)
 	}
 }
 

@@ -39,6 +39,9 @@ const (
 
 // Run is the CLI entrypoint. args[0] is the program name.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, version string) int {
+	if len(args) == 0 {
+		args = []string{"rerun"}
+	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
@@ -204,18 +207,20 @@ func loadImages(ctx context.Context, cs []inspect.Container) map[string]*inspect
 
 func uniqueImageRefs(cs []inspect.Container) []string {
 	seen := make(map[string]struct{})
-	var refs []string
+	refs := make([]string, 0, len(cs))
 	for _, c := range cs {
-		for _, ref := range []string{c.Config.Image, c.Image} {
-			if ref == "" {
-				continue
-			}
-			if _, ok := seen[ref]; ok {
-				continue
-			}
-			seen[ref] = struct{}{}
-			refs = append(refs, ref)
+		ref := c.Image
+		if ref == "" {
+			ref = c.Config.Image
 		}
+		if ref == "" {
+			continue
+		}
+		if _, ok := seen[ref]; ok {
+			continue
+		}
+		seen[ref] = struct{}{}
+		refs = append(refs, ref)
 	}
 	return refs
 }

@@ -2,7 +2,6 @@ package run
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/lihongjie0209/rerun/internal/inspect"
 )
@@ -82,10 +81,6 @@ func appendResources(b *builder, c inspect.Container) {
 
 func appendThrottle(b *builder, flag string, devices []inspect.ThrottleDevice) {
 	for _, d := range devices {
-		rate := strconv.FormatUint(d.Rate, 10)
-		if strings.HasSuffix(flag, "bps") {
-			rate = strconv.FormatUint(d.Rate, 10)
-		}
-		b.flag(flag, d.Path+":"+rate)
+		b.flag(flag, d.Path+":"+strconv.FormatUint(d.Rate, 10))
 	}
 }
