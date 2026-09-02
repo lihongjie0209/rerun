@@ -52,16 +52,8 @@ func healthCmd(test []string) string {
 		}
 		return ""
 	case "CMD":
-		return strings.Join(quoteEach(test[1:]), " ")
+		return strings.Join(test[1:], " ")
 	default:
-		return strings.Join(quoteEach(test), " ")
+		return strings.Join(test, " ")
 	}
-}
-
-func quoteEach(ss []string) []string {
-	out := make([]string, len(ss))
-	for i, s := range ss {
-		out[i] = quote(s)
-	}
-	return out
 }

@@ -217,6 +217,15 @@ func gatewayIPs(c inspect.Container) map[string]struct{} {
 	return out
 }
 
+func hostGatewayName(name string) bool {
+	switch name {
+	case "host.docker.internal", "gateway.docker.internal", "host.containers.internal":
+		return true
+	default:
+		return false
+	}
+}
+
 func rewriteExtraHosts(hosts []string, gateways map[string]struct{}) []string {
 	if len(hosts) == 0 {
 		return hosts
@@ -228,9 +237,11 @@ func rewriteExtraHosts(hosts []string, gateways map[string]struct{}) []string {
 			out = append(out, h)
 			continue
 		}
-		if _, match := gateways[ip]; match {
-			out = append(out, name+":host-gateway")
-			continue
+		if hostGatewayName(name) {
+			if _, match := gateways[ip]; match {
+				out = append(out, name+":host-gateway")
+				continue
+			}
 		}
 		out = append(out, h)
 	}

@@ -1,6 +1,7 @@
 package run
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/lihongjie0209/rerun/internal/inspect"
@@ -26,13 +27,29 @@ func appendMounts(b *builder, c inspect.Container) {
 		}
 	}
 
+	tmpfsSeen := make(map[string]struct{}, len(hc.Tmpfs)+len(hc.Mounts))
 	for _, path := range sortedKeys(hc.Tmpfs) {
 		opt := hc.Tmpfs[path]
 		if opt != "" {
 			b.flag("--tmpfs", path+":"+opt)
+		} else {
+			b.flag("--tmpfs", path)
+		}
+		tmpfsSeen[path] = struct{}{}
+	}
+	for _, m := range hc.Mounts {
+		if !strings.EqualFold(m.Type, "tmpfs") || m.Target == "" {
 			continue
 		}
-		b.flag("--tmpfs", path)
+		if _, ok := tmpfsSeen[m.Target]; ok {
+			continue
+		}
+		spec := m.Target
+		if m.TmpfsOptions != nil && m.TmpfsOptions.SizeBytes > 0 {
+			spec += ":size=" + strconv.FormatInt(m.TmpfsOptions.SizeBytes, 10)
+		}
+		b.flag("--tmpfs", spec)
+		tmpfsSeen[m.Target] = struct{}{}
 	}
 
 	if hc.ShmSize > 0 && hc.ShmSize != defaultShmSize {
@@ -124,7 +141,7 @@ func volumeSpec(m inspect.Mount) string {
 		return joinVolume(m.Source, m.Destination, volumeMode(m))
 	case "volume":
 		src := m.Name
-		if src == "" || dockerVolumePath(src) || dockerVolumePath(m.Source) && m.Name == "" {
+		if src == "" || dockerVolumePath(src) || anonymousVolume(m) {
 			return joinVolume("", m.Destination, volumeMode(m))
 		}
 		return joinVolume(src, m.Destination, volumeMode(m))
@@ -145,6 +162,20 @@ func volumeSpec(m inspect.Mount) string {
 
 func dockerVolumePath(src string) bool {
 	return strings.Contains(src, "/docker/volumes/")
+}
+
+func anonymousVolume(m inspect.Mount) bool {
+	name := m.Name
+	if len(name) != 64 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return dockerVolumePath(m.Source) || m.Source == ""
 }
 
 func volumeMode(m inspect.Mount) string {

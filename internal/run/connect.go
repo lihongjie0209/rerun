@@ -7,11 +7,11 @@ import (
 )
 
 func extraNetworkConnects(c inspect.Container, opt Options) []string {
-	if opt.OmitName {
-		return nil
+	target := strings.TrimPrefix(c.Name, "/")
+	if opt.OmitName || target == "" {
+		target = strings.TrimPrefix(c.ID, "sha256:")
 	}
-	name := strings.TrimPrefix(c.Name, "/")
-	if name == "" {
+	if target == "" {
 		return nil
 	}
 	nets := c.NetworkSettings.Networks
@@ -24,13 +24,7 @@ func extraNetworkConnects(c inspect.Container, opt Options) []string {
 		if netName == primary || netName == "host" || netName == "none" {
 			continue
 		}
-		if netName == "bridge" && primary != "bridge" {
-			continue
-		}
-		if netName == "bridge" && (c.HostConfig.NetworkMode == "" || c.HostConfig.NetworkMode == "default" || c.HostConfig.NetworkMode == "bridge") {
-			continue
-		}
-		out = append(out, networkConnectLine(netName, name, c, nets[netName]))
+		out = append(out, networkConnectLine(netName, target, c, nets[netName]))
 	}
 	return out
 }

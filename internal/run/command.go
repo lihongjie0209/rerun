@@ -1,6 +1,7 @@
 package run
 
 import (
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,6 +185,9 @@ func appendPlatform(b *builder, c inspect.Container) {
 	osName := p.OS
 	if osName == "" {
 		osName = "linux"
+	}
+	if p.Variant == "" && osName == runtime.GOOS && p.Architecture == runtime.GOARCH {
+		return
 	}
 	plat := osName + "/" + p.Architecture
 	if p.Variant != "" {

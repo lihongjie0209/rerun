@@ -3,6 +3,7 @@ package run
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -438,8 +439,10 @@ func TestCommand_anonymousVolumeSkipsDockerPath(t *testing.T) {
 		Config: inspect.Config{Image: "postgres"},
 		Mounts: []inspect.Mount{
 			{
-				Type:        "volume",
-				Source:      "/var/lib/docker/volumes/abc123/_data",
+				Type: "volume",
+				Name: "f1a2b6676e7d67d5f7619fdb301a9d1812d874102188ecb0343bd7425b84f5e1",
+				Source: "/var/lib/docker/volumes/" +
+					"f1a2b6676e7d67d5f7619fdb301a9d1812d874102188ecb0343bd7425b84f5e1/_data",
 				Destination: "/var/lib/postgresql/data",
 				RW:          true,
 			},
@@ -719,7 +722,11 @@ func TestCommand_hostGateway(t *testing.T) {
 	got := Command(inspect.Container{
 		Config: inspect.Config{Image: "nginx"},
 		HostConfig: inspect.HostConfig{
-			ExtraHosts: []string{"host.docker.internal:172.17.0.1", "foo:1.2.3.4"},
+			ExtraHosts: []string{
+				"host.docker.internal:172.17.0.1",
+				"mydb:172.17.0.1",
+				"foo:1.2.3.4",
+			},
 		},
 		NetworkSettings: inspect.NetworkSettings{
 			Networks: map[string]*inspect.EndpointSettings{
@@ -728,7 +735,9 @@ func TestCommand_hostGateway(t *testing.T) {
 		},
 	}, Options{})
 	assertContains(t, got, "--add-host host.docker.internal:host-gateway")
+	assertContains(t, got, "--add-host mydb:172.17.0.1")
 	assertContains(t, got, "--add-host foo:1.2.3.4")
+	assertNotContains(t, got, "mydb:host-gateway")
 }
 
 func TestLines_extraNetworks(t *testing.T) {
@@ -757,6 +766,102 @@ func TestLines_extraNetworks(t *testing.T) {
 	assertContains(t, lines[1], "other")
 	assertContains(t, lines[1], "web")
 	assertNotContains(t, lines[1], "--alias web")
+}
+
+func TestCommand_healthCmdExecFormQuotesOnce(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		Config: inspect.Config{
+			Image: "nginx",
+			Healthcheck: &inspect.HealthConfig{
+				Test: []string{"CMD", "echo", "it's"},
+			},
+		},
+	}, Options{})
+	assertContains(t, got, `--health-cmd 'echo it'"'"'s'`)
+	assertNotContains(t, got, `'echo '"'"'it'`)
+}
+
+func TestLines_connectsExtraBridge(t *testing.T) {
+	t.Parallel()
+	lines := Lines(inspect.Container{
+		Name:       "/web",
+		Config:     inspect.Config{Image: "nginx"},
+		HostConfig: inspect.HostConfig{NetworkMode: "mynet"},
+		NetworkSettings: inspect.NetworkSettings{
+			Networks: map[string]*inspect.EndpointSettings{
+				"mynet":  {},
+				"bridge": {},
+			},
+		},
+	}, Options{})
+	if len(lines) != 2 {
+		t.Fatalf("lines=%v", lines)
+	}
+	assertContains(t, lines[0], "--network mynet")
+	assertContains(t, lines[1], "docker network connect")
+	assertContains(t, lines[1], "bridge")
+	assertContains(t, lines[1], "web")
+}
+
+func TestLines_omitNameConnectsExtraNetworksByID(t *testing.T) {
+	t.Parallel()
+	lines := Lines(inspect.Container{
+		ID:         "abcdef1234567890deadbeef",
+		Name:       "/web",
+		Config:     inspect.Config{Image: "nginx"},
+		HostConfig: inspect.HostConfig{NetworkMode: "mynet"},
+		NetworkSettings: inspect.NetworkSettings{
+			Networks: map[string]*inspect.EndpointSettings{
+				"mynet": {},
+				"other": {},
+			},
+		},
+	}, Options{OmitName: true})
+	if len(lines) != 2 {
+		t.Fatalf("lines=%v", lines)
+	}
+	assertNotContains(t, lines[0], "--name")
+	assertContains(t, lines[1], "docker network connect")
+	assertContains(t, lines[1], "other")
+	assertContains(t, lines[1], "abcdef1234567890deadbeef")
+}
+
+func TestCommand_skipsNativePlatform(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		Config: inspect.Config{Image: "nginx"},
+		ImageManifestDescriptor: inspect.ImageManifestDescriptor{
+			Platform: inspect.ImagePlatform{OS: runtime.GOOS, Architecture: runtime.GOARCH},
+		},
+	}, Options{})
+	assertNotContains(t, got, "--platform")
+}
+
+func TestCommand_emitsForeignPlatform(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		Config: inspect.Config{Image: "nginx"},
+		ImageManifestDescriptor: inspect.ImageManifestDescriptor{
+			Platform: inspect.ImagePlatform{OS: "linux", Architecture: "sparc64"},
+		},
+	}, Options{})
+	assertContains(t, got, "--platform linux/sparc64")
+}
+
+func TestCommand_tmpfsFromHostConfigMounts(t *testing.T) {
+	t.Parallel()
+	got := Command(inspect.Container{
+		Config: inspect.Config{Image: "nginx"},
+		HostConfig: inspect.HostConfig{
+			Mounts: []inspect.HostMount{{
+				Type:         "tmpfs",
+				Target:       "/mnt/tmp",
+				TmpfsOptions: &inspect.TmpfsOptions{SizeBytes: 65536},
+			}},
+		},
+	}, Options{})
+	assertContains(t, got, "--tmpfs /mnt/tmp:size=65536")
 }
 
 func TestCommand_windowsCPUFlags(t *testing.T) {

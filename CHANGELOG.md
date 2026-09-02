@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.2 - 2026-09-02
+
+### Fixed
+
+- `HEALTHCHECK CMD` exec form is quoted once, so values like `it's` round-trip as a single `--health-cmd`.
+- Extra `bridge` attachments emit `docker network connect` instead of being dropped.
+- `-omit-name` still emits extra `docker network connect` lines, using the container ID.
+- Anonymous volumes (64-hex names under `/docker/volumes/`) reconstruct as `-v /dest`, not `-v <hash>:/dest`.
+- Only `host.docker.internal` (and related special names) rewrite gateway IPs to `host-gateway`; other extra hosts keep the original IP.
+- `--platform` is omitted when it matches the local GOOS/GOARCH and has no variant.
+- `--mount type=tmpfs` from `HostConfig.Mounts` is reconstructed as `--tmpfs`, including `size=`.
+
 ## 0.2.1 - 2026-08-27
 
 ### Fixed

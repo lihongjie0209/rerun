@@ -72,6 +72,7 @@ type HostConfig struct {
 	Ulimits              []Ulimit                 `json:"Ulimits"`
 	Sysctls              map[string]string        `json:"Sysctls"`
 	Tmpfs                map[string]string        `json:"Tmpfs"`
+	Mounts               []HostMount              `json:"Mounts"`
 	Init                 *bool                    `json:"Init"`
 	StorageOpt           map[string]string        `json:"StorageOpt"`
 	Annotations          map[string]string        `json:"Annotations"`
@@ -179,6 +180,21 @@ type RestartPolicy struct {
 type LogConfig struct {
 	Type   string            `json:"Type"`
 	Config map[string]string `json:"Config"`
+}
+
+// HostMount is a requested mount from HostConfig.Mounts (`docker run --mount`).
+type HostMount struct {
+	Type         string        `json:"Type"`
+	Source       string        `json:"Source"`
+	Target       string        `json:"Target"`
+	ReadOnly     bool          `json:"ReadOnly"`
+	TmpfsOptions *TmpfsOptions `json:"TmpfsOptions"`
+}
+
+// TmpfsOptions holds tmpfs-specific --mount options.
+type TmpfsOptions struct {
+	SizeBytes int64  `json:"SizeBytes"`
+	Mode      uint32 `json:"Mode"`
 }
 
 // Mount is a filesystem mount from inspect.
